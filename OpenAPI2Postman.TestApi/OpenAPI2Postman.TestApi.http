@@ -1,0 +1,6 @@
+@OpenAPI2Postman.TestApi_HostAddress = http://localhost:5227
+
+GET {{OpenAPI2Postman.TestApi_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

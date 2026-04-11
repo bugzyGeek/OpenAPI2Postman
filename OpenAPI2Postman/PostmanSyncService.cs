@@ -1,26 +1,85 @@
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using OpenAPI2Postman.Postman;
 using Swashbuckle.AspNetCore.Swagger;
 
 namespace OpenAPI2Postman;
 
 public static class PostmanSyncService
 {
-    private const string PostmanApiBaseUrl = "https://api.getpostman.com";
-    private const string CacheFileName = "swagger-cache.json";
-    private static readonly HttpClient HttpClient = new();
+    /// <summary>
+    /// Synchronizes Swagger/OpenAPI documentation to Postman collection in the default workspace
+    /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
+    /// </summary>
+    /// <param name="services">Service provider</param>
+    /// <param name="postmanApiKey">Postman API key</param>
+    /// <param name="version">Swagger version (default: "v1")</param>
+    public static async Task SyncSwaggerToPostmanAsync(
+        this IServiceProvider services,
+        string postmanApiKey,
+        string version = "v1")
+    {
+        // Use default workspace (null = user's default workspace)
+        await SyncSwaggerToPostmanCoreAsync(services, workspaceId: null, postmanApiKey, version);
+    }
 
     /// <summary>
-    /// Synchronizes Swagger/OpenAPI documentation to Postman collection with intelligent caching
+    /// Synchronizes Swagger/OpenAPI documentation to Postman collection by workspace name
+    /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
     /// </summary>
-    /// <param name="collectionName">Name of the Postman collection</param>
-    /// <param name="postmanApiKey">Postman API key for authentication</param>
-    /// <param name="services">Service provider to retrieve ISwaggerProvider</param>
-    public static async Task SyncSwaggerToPostmanAsync(this IServiceProvider services, string collectionName, string postmanApiKey)
+    /// <param name="services">Service provider</param>
+    /// <param name="workspaceName">Workspace name (must be unique)</param>
+    /// <param name="postmanApiKey">Postman API key</param>
+    /// <param name="version">Swagger version (default: "v1")</param>
+    /// <exception cref="InvalidOperationException">Thrown when multiple workspaces with the same name exist</exception>
+    public static async Task SyncSwaggerToPostmanByWorkspaceNameAsync(
+        this IServiceProvider services,
+        string workspaceName,
+        string postmanApiKey,
+        string version = "v1")
     {
-        if (string.IsNullOrWhiteSpace(collectionName))
-            throw new ArgumentException("Collection name cannot be null or empty", nameof(collectionName));
+        Console.WriteLine($"Looking up workspace by name: '{workspaceName}'...");
+
+        var workspace = await WorkspaceService.GetWorkspaceByNameWithValidation(workspaceName, postmanApiKey);
+
+        Console.WriteLine($"Found unique workspace: '{workspace.Name}' (ID: {workspace.Id})");
+
+        await SyncSwaggerToPostmanCoreAsync(services, workspace.Id, postmanApiKey, version);
+    }
+
+    /// <summary>
+    /// Synchronizes Swagger/OpenAPI documentation to Postman collection by workspace ID
+    /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
+    /// </summary>
+    /// <param name="services">Service provider</param>
+    /// <param name="workspaceId">Workspace ID</param>
+    /// <param name="postmanApiKey">Postman API key</param>
+    /// <param name="version">Swagger version (default: "v1")</param>
+    /// <exception cref="InvalidOperationException">Thrown when the workspace ID is not valid</exception>
+    public static async Task SyncSwaggerToPostmanByWorkspaceIdAsync(
+        this IServiceProvider services,
+        string workspaceId,
+        string postmanApiKey,
+        string version = "v1")
+    {
+        Console.WriteLine($"Validating workspace ID: '{workspaceId}'...");
+
+        await WorkspaceService.ValidateWorkspaceId(workspaceId, postmanApiKey);
+
+        Console.WriteLine("Workspace ID validated successfully");
+
+        await SyncSwaggerToPostmanCoreAsync(services, workspaceId, postmanApiKey, version);
+    }
+
+    /// <summary>
+    /// Core synchronization logic
+    /// </summary>
+    private static async Task SyncSwaggerToPostmanCoreAsync(
+        IServiceProvider services,
+        string? workspaceId,
+        string postmanApiKey,
+        string version)
+    {
         if (string.IsNullOrWhiteSpace(postmanApiKey))
             throw new ArgumentException("Postman API key cannot be null or empty", nameof(postmanApiKey));
         if (services == null)
@@ -31,15 +90,19 @@ public static class PostmanSyncService
             Console.WriteLine("Starting Swagger to Postman synchronization...");
 
             // Step 1: Retrieve Swagger JSON
-            Console.WriteLine("Retrieving Swagger/OpenAPI specification...");
-            var swaggerJson = await RetrieveSwaggerJsonAsync(services);
+            Console.WriteLine($"Retrieving Swagger/OpenAPI specification (version: {version})...");
+            var swaggerJson = await RetrieveSwaggerJsonAsync(services, version);
             Console.WriteLine($"Successfully retrieved Swagger specification ({swaggerJson.Length} characters)");
 
-            // Step 2: Check cache
-            Console.WriteLine("Checking local cache...");
-            var cachedSwaggerJson = await LoadCachedSwaggerAsync();
+            // Compute hash for comparison
+            var currentHash = SwaggerCache.ComputeHash(swaggerJson);
 
-            if (!string.IsNullOrEmpty(cachedSwaggerJson) && cachedSwaggerJson == swaggerJson)
+            // Step 2: Load cached swagger
+            Console.WriteLine("Checking local cache...");
+            var cache = SwaggerCache.Load(PostmanConstants.CacheFileName);
+
+            // Step 3: Compare hash
+            if (cache != null && cache.SwaggerHash == currentHash)
             {
                 Console.WriteLine("Swagger specification unchanged. Skipping Postman sync.");
                 return;
@@ -47,38 +110,74 @@ public static class PostmanSyncService
 
             Console.WriteLine("Swagger specification has changed or no cache found. Proceeding with sync...");
 
-            // Step 3: Transform Swagger to Postman Collection
-            Console.WriteLine("Transforming Swagger to Postman Collection format...");
-            var postmanCollection = await TransformSwaggerToPostmanAsync(swaggerJson);
-            Console.WriteLine("Transformation completed successfully");
+            // Step 4: Import new collection using Import API
+            // On first run, collection name comes from OpenAPI spec's info.title
+            // On subsequent runs, we'll rename to cached name after import
+            Console.WriteLine("Importing OpenAPI to Postman...");
+            var importResult = await CollectionService.ImportFromOpenApi(
+                openApiJson: swaggerJson,
+                apiKey: postmanApiKey,
+                workspaceId: workspaceId
+            );
 
-            // Step 4: Setup HTTP client with Postman API key
-            HttpClient.DefaultRequestHeaders.Clear();
-            HttpClient.DefaultRequestHeaders.Add("X-Api-Key", postmanApiKey);
-
-            // Step 5: Check if collection exists
-            Console.WriteLine($"Checking if collection '{collectionName}' exists in Postman...");
-            var existingCollectionId = await GetCollectionIdByNameAsync(collectionName);
-
-            if (existingCollectionId != null)
+            var newCollection = importResult.Collections?.FirstOrDefault();
+            if (newCollection == null)
             {
-                // Update existing collection
-                Console.WriteLine($"Collection found (ID: {existingCollectionId}). Updating...");
-                await UpdateCollectionAsync(existingCollectionId, postmanCollection);
-                Console.WriteLine("Collection updated successfully");
+                throw new InvalidOperationException("Import succeeded but no collection was returned");
+            }
+
+            Console.WriteLine($"Collection imported successfully: '{newCollection.Name}' (ID: {newCollection.Id})");
+
+            // Step 5: Rename collection to cached name if cache exists
+            // This ensures collection name remains consistent across updates
+            if (cache != null && !string.IsNullOrEmpty(cache.CollectionName))
+            {
+                Console.WriteLine($"Renaming collection to cached name: '{cache.CollectionName}'...");
+                await CollectionService.RenameCollection(
+                    collectionId: newCollection.Uid!,
+                    newName: cache.CollectionName,
+                    apiKey: postmanApiKey
+                );
             }
             else
             {
-                // Create new collection
-                Console.WriteLine("Collection not found. Creating new collection...");
-                await CreateCollectionAsync(collectionName, postmanCollection);
-                Console.WriteLine("Collection created successfully");
+                Console.WriteLine($"First run - using collection name from OpenAPI spec: '{newCollection.Name}'");
             }
 
-            // Step 6: Update cache
-            Console.WriteLine("Updating local cache...");
-            await SaveCachedSwaggerAsync(swaggerJson);
-            Console.WriteLine("Cache updated successfully");
+            // Step 6: Delete old collection if cache exists
+            if (cache != null && !string.IsNullOrEmpty(cache.CollectionId))
+            {
+                try
+                {
+                    Console.WriteLine($"Deleting old collection (ID: {cache.CollectionId})...");
+                    await CollectionService.DeleteCollection(
+                        collectionId: cache.CollectionId,
+                        apiKey: postmanApiKey
+                    );
+                    Console.WriteLine("Old collection deleted successfully");
+                }
+                catch (HttpRequestException ex)
+                {
+                    Console.WriteLine($"Warning: Failed to delete old collection: {ex.Message}");
+                }
+            }
+
+            // Step 7: Update or create cache
+            // Collection name is persisted from either cache or newly imported collection
+            Console.WriteLine("Updating cache...");
+            var collectionName = cache?.CollectionName ?? newCollection.Name;
+
+            var newCache = new SwaggerCache
+            {
+                SwaggerJson = swaggerJson,
+                SwaggerHash = currentHash,
+                WorkspaceId = workspaceId,
+                CollectionId = newCollection.Uid,
+                CollectionName = collectionName
+            };
+
+            newCache.Save(PostmanConstants.CacheFileName);
+            Console.WriteLine($"Cache updated successfully - Collection: '{collectionName}'");
 
             Console.WriteLine("Synchronization completed successfully!");
         }
@@ -89,19 +188,19 @@ public static class PostmanSyncService
         }
     }
 
-    private static async Task<string> RetrieveSwaggerJsonAsync(IServiceProvider services)
+    private static async Task<string> RetrieveSwaggerJsonAsync(IServiceProvider services, string version = "v1")
     {
         try
         {
             var swaggerProvider = services.GetRequiredService<ISwaggerProvider>();
-            var swaggerDoc = swaggerProvider.GetSwagger("v1");
-            
+            var swaggerDoc = swaggerProvider.GetSwagger(version);
+
             var options = new JsonSerializerOptions
             {
                 WriteIndented = false,
                 DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
             };
-            
+
             var swaggerJson = JsonSerializer.Serialize(swaggerDoc, options);
             return swaggerJson;
         }
@@ -109,215 +208,6 @@ public static class PostmanSyncService
         {
             Console.WriteLine($"Failed to retrieve Swagger specification: {ex.Message}");
             throw new InvalidOperationException("Unable to retrieve Swagger/OpenAPI specification. Ensure ISwaggerProvider is registered in services.", ex);
-        }
-    }
-
-    private static async Task<string> TransformSwaggerToPostmanAsync(string swaggerJson)
-    {
-        try
-        {
-            // Use Postman's Transformer API to convert OpenAPI to Postman Collection
-            // https://www.postman.com/postman/workspace/postman-public-workspace/documentation/12959542-00963d9a-6158-4e7c-b3df-3b9b1a90d816
-
-            var transformerUrl = "https://api.postman.com/transformer/openapi/collection";
-
-            var requestPayload = new
-            {
-                type = "string",
-                data = swaggerJson
-            };
-
-            var content = new StringContent(
-                JsonSerializer.Serialize(requestPayload),
-                Encoding.UTF8,
-                "application/json"
-            );
-
-            var response = await HttpClient.PostAsync(transformerUrl, content);
-            
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorContent = await response.Content.ReadAsStringAsync();
-                throw new HttpRequestException($"Transformer API failed with status {response.StatusCode}: {errorContent}");
-            }
-
-            var transformedResult = await response.Content.ReadAsStringAsync();
-            
-            // The transformer API returns the collection in a specific format
-            // Extract the collection object from the response
-            using var doc = JsonDocument.Parse(transformedResult);
-            var collectionElement = doc.RootElement;
-            
-            // If the response has an "output" property, use that
-            if (collectionElement.TryGetProperty("output", out var outputElement))
-            {
-                return outputElement.GetRawText();
-            }
-            
-            return transformedResult;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Transformation failed: {ex.Message}");
-            throw new InvalidOperationException("Failed to transform Swagger to Postman Collection format", ex);
-        }
-    }
-
-    private static async Task<string?> GetCollectionIdByNameAsync(string collectionName)
-    {
-        try
-        {
-            var response = await HttpClient.GetAsync($"{PostmanApiBaseUrl}/collections");
-            
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorContent = await response.Content.ReadAsStringAsync();
-                throw new HttpRequestException($"Failed to retrieve collections: {response.StatusCode} - {errorContent}");
-            }
-
-            var responseContent = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(responseContent);
-            
-            if (doc.RootElement.TryGetProperty("collections", out var collections))
-            {
-                foreach (var collection in collections.EnumerateArray())
-                {
-                    if (collection.TryGetProperty("name", out var nameProperty) &&
-                        collection.TryGetProperty("uid", out var idProperty))
-                    {
-                        if (nameProperty.GetString() == collectionName)
-                        {
-                            return idProperty.GetString();
-                        }
-                    }
-                }
-            }
-
-            return null;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error checking for existing collection: {ex.Message}");
-            throw;
-        }
-    }
-
-    private static async Task UpdateCollectionAsync(string collectionId, string postmanCollection)
-    {
-        try
-        {
-            // Parse the collection to ensure it's valid JSON
-            using var collectionDoc = JsonDocument.Parse(postmanCollection);
-
-            var updatePayload = new
-            {
-                collection = collectionDoc.RootElement
-            };
-
-            var content = new StringContent(
-                JsonSerializer.Serialize(updatePayload),
-                Encoding.UTF8,
-                "application/json"
-            );
-
-            var response = await HttpClient.PutAsync($"{PostmanApiBaseUrl}/collections/{collectionId}", content);
-            
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorContent = await response.Content.ReadAsStringAsync();
-                throw new HttpRequestException($"Failed to update collection: {response.StatusCode} - {errorContent}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error updating collection: {ex.Message}");
-            throw;
-        }
-    }
-
-    private static async Task CreateCollectionAsync(string collectionName, string postmanCollection)
-    {
-        try
-        {
-            // Parse the collection and ensure it has a name
-            using var collectionDoc = JsonDocument.Parse(postmanCollection);
-
-            // Create a new JSON object with the name property set
-            var collectionWithName = new Dictionary<string, object>();
-
-            foreach (var property in collectionDoc.RootElement.EnumerateObject())
-            {
-                collectionWithName[property.Name] = JsonSerializer.Deserialize<object>(property.Value.GetRawText())!;
-            }
-
-            // Override the name with the provided collectionName
-            collectionWithName["name"] = collectionName;
-
-            var createPayload = new
-            {
-                collection = collectionWithName
-            };
-
-            var content = new StringContent(
-                JsonSerializer.Serialize(createPayload),
-                Encoding.UTF8,
-                "application/json"
-            );
-
-            var response = await HttpClient.PostAsync($"{PostmanApiBaseUrl}/collections", content);
-            
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorContent = await response.Content.ReadAsStringAsync();
-                throw new HttpRequestException($"Failed to create collection: {response.StatusCode} - {errorContent}");
-            }
-
-            var responseContent = await response.Content.ReadAsStringAsync();
-            using var responseDoc = JsonDocument.Parse(responseContent);
-            
-            if (responseDoc.RootElement.TryGetProperty("collection", out var createdCollection) &&
-                createdCollection.TryGetProperty("uid", out var uid))
-            {
-                Console.WriteLine($"New collection created with ID: {uid.GetString()}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error creating collection: {ex.Message}");
-            throw;
-        }
-    }
-
-    private static async Task<string?> LoadCachedSwaggerAsync()
-    {
-        try
-        {
-            if (!File.Exists(CacheFileName))
-            {
-                Console.WriteLine("No cache file found");
-                return null;
-            }
-
-            var cachedContent = await File.ReadAllTextAsync(CacheFileName);
-            Console.WriteLine("Cache loaded successfully");
-            return cachedContent;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Warning: Failed to load cache: {ex.Message}");
-            return null;
-        }
-    }
-
-    private static async Task SaveCachedSwaggerAsync(string swaggerJson)
-    {
-        try
-        {
-            await File.WriteAllTextAsync(CacheFileName, swaggerJson);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Warning: Failed to save cache: {ex.Message}");
         }
     }
 }

@@ -12,9 +12,10 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // Sync your API to Postman with one line!
+// Collection name is automatically taken from your OpenAPI spec's info.title
 await app.Services.SyncSwaggerToPostmanAsync(
-    collectionName: "My API Collection",
     postmanApiKey: "PMAK-your-api-key"
+    // version: "v1" (optional, defaults to "v1")
 );
 
 app.Run();
@@ -23,8 +24,10 @@ app.Run();
 ## Features
 
 - ✅ Programmatically retrieves Swagger/OpenAPI JSON using ASP.NET Core's `ISwaggerProvider`
-- ✅ Transforms OpenAPI to Postman Collection using Postman's official Transformer API
+- ✅ Uses Postman's official Import API to convert OpenAPI to Postman Collection
 - ✅ Automatically creates or updates Postman collections
+- ✅ Collection naming from OpenAPI spec (info.title) with persistent caching
+- ✅ Support for default workspace, workspace by name, or workspace by ID
 - ✅ Intelligent caching - only syncs when the specification changes
 - ✅ Comprehensive logging for troubleshooting
 - ✅ Proper error handling
@@ -37,7 +40,7 @@ dotnet add package OpenAPI2Postman
 
 ## Usage
 
-### Basic Setup
+### Basic Setup (Default Workspace)
 
 ```csharp
 using OpenAPI2Postman;
@@ -55,13 +58,33 @@ var app = builder.Build();
 app.UseSwagger();
 app.UseSwaggerUI();
 
-// Sync to Postman using the extension method
+// Sync to Postman - collection name comes from OpenAPI spec's info.title
 await app.Services.SyncSwaggerToPostmanAsync(
-    collectionName: "My API Collection",
     postmanApiKey: "PMAK-your-postman-api-key"
+    // version: "v1" (optional, defaults to "v1")
 );
 
 app.Run();
+```
+
+### Sync to Specific Workspace by Name
+
+```csharp
+await app.Services.SyncSwaggerToPostmanByWorkspaceNameAsync(
+    workspaceName: "My Team Workspace",
+    postmanApiKey: "PMAK-your-postman-api-key"
+    // version: "v1" (optional, defaults to "v1")
+);
+```
+
+### Sync to Specific Workspace by ID
+
+```csharp
+await app.Services.SyncSwaggerToPostmanByWorkspaceIdAsync(
+    workspaceId: "12345678-1234-1234-1234-123456789abc",
+    postmanApiKey: "PMAK-your-postman-api-key"
+    // version: "v1" (optional, defaults to "v1")
+);
 ```
 
 ### Using Environment Variables
@@ -81,7 +104,6 @@ app.UseSwaggerUI();
 
 // Sync using environment variable or configuration
 await app.Services.SyncSwaggerToPostmanAsync(
-    collectionName: "My API Collection",
     postmanApiKey: Environment.GetEnvironmentVariable("POSTMAN_API_KEY") 
         ?? builder.Configuration["Postman:ApiKey"]!
 );
@@ -103,7 +125,6 @@ app.UseSwaggerUI();
 if (app.Environment.IsProduction())
 {
     await app.Services.SyncSwaggerToPostmanAsync(
-        collectionName: "Production API",
         postmanApiKey: builder.Configuration["Postman:ApiKey"]!
     );
 }
@@ -127,7 +148,6 @@ app.MapPost("/admin/sync-postman", async (IServiceProvider services, IConfigurat
     try
     {
         await services.SyncSwaggerToPostmanAsync(
-            collectionName: "My API",
             postmanApiKey: config["Postman:ApiKey"]!
         );
         return Results.Ok(new { message = "Sync completed successfully" });
@@ -152,13 +172,19 @@ app.Run();
 
 1. **Retrieve**: Gets the OpenAPI specification from your application using `ISwaggerProvider`
 2. **Check Cache**: Compares with locally cached specification (`swagger-cache.json`)
-3. **Transform**: If changed, converts OpenAPI to Postman Collection format using Postman's Transformer API
-4. **Sync**: Creates a new collection or updates existing one in Postman
-5. **Cache**: Saves the current specification to avoid unnecessary syncs
+3. **Import**: If changed, imports OpenAPI to Postman using Postman's Import API
+4. **Naming**: On first run, collection name comes from OpenAPI spec's `info.title`; on subsequent runs, the cached name is preserved
+5. **Update**: Replaces old collection with new one (delete old, keep new)
+6. **Cache**: Saves the current specification, collection ID, and collection name to avoid unnecessary syncs
 
 ## Caching
 
-The library maintains a local cache file (`swagger-cache.json`) to track changes. The sync only occurs when:
+The library maintains a local cache file (`swagger-cache.json`) to track changes. The cache stores:
+- OpenAPI specification hash
+- Collection ID and name
+- Workspace ID (if specified)
+
+The sync only occurs when:
 - No cache file exists (first run)
 - The OpenAPI specification has changed
 
@@ -198,7 +224,6 @@ export POSTMAN_API_KEY=PMAK-your-api-key-here
 Then in your code:
 ```csharp
 await app.Services.SyncSwaggerToPostmanAsync(
-    collectionName: "My API",
     postmanApiKey: Environment.GetEnvironmentVariable("POSTMAN_API_KEY")!
 );
 ```
@@ -209,15 +234,21 @@ await app.Services.SyncSwaggerToPostmanAsync(
 {
   "Postman": {
     "ApiKey": "PMAK-your-api-key-here",
-    "CollectionName": "My API Collection"
+    "WorkspaceName": "My Team Workspace"
   }
 }
 ```
 
 Then in your code:
 ```csharp
+// Option A: Default workspace
 await app.Services.SyncSwaggerToPostmanAsync(
-    collectionName: builder.Configuration["Postman:CollectionName"]!,
+    postmanApiKey: builder.Configuration["Postman:ApiKey"]!
+);
+
+// Option B: Specific workspace
+await app.Services.SyncSwaggerToPostmanByWorkspaceNameAsync(
+    workspaceName: builder.Configuration["Postman:WorkspaceName"]!,
     postmanApiKey: builder.Configuration["Postman:ApiKey"]!
 );
 ```
@@ -231,7 +262,35 @@ dotnet user-secrets set "Postman:ApiKey" "PMAK-your-api-key-here"
 
 ### Swagger Version
 
-By default, the library retrieves the "v1" Swagger document. If you need a different version, you can fork and modify the source code in the `RetrieveSwaggerJsonAsync` method.
+By default, the library retrieves the "v1" Swagger document. You can specify a different version:
+
+```csharp
+await app.Services.SyncSwaggerToPostmanAsync(
+    postmanApiKey: "PMAK-your-api-key",
+    version: "v2"  // or "v3", etc.
+);
+```
+
+### Collection Naming
+
+The collection name is automatically taken from your OpenAPI specification's `info.title` field on first run. To change the collection name:
+
+1. Update the `title` in your Swagger configuration:
+```csharp
+builder.Services.AddSwaggerGen(c =>
+{
+    c.SwaggerDoc("v1", new OpenApiInfo 
+    { 
+        Title = "My Custom API Name",
+        Version = "v1" 
+    });
+});
+```
+
+2. Delete the `swagger-cache.json` file
+3. Run the sync again
+
+The new name will be persisted in the cache for future syncs.
 
 ## License
 
