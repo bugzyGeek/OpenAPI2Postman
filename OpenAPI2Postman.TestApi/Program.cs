@@ -39,7 +39,7 @@ var postmanApiKey = builder.Configuration["Postman:ApiKey"]
 
 if (!string.IsNullOrEmpty(postmanApiKey))
 {
-    await app.Services.SyncSwaggerToPostmanAsync(postmanApiKey);
+    await app.SyncSwaggerToPostmanByWorkspaceIdAsync("a26146d8-6ac1-4c0a-aac7-dfdbe7c83f12",postmanApiKey);
 }
 
 
@@ -125,7 +125,7 @@ app.MapGet("/products/category/{category}", (string category) =>
     operation.Description = "Returns all products in a specific category";
     return operation;
 });
-
+ 
 // POST Endpoints
 app.MapPost("/products", (Product product) =>
 {
@@ -142,30 +142,30 @@ app.MapPost("/products", (Product product) =>
     return operation;
 });
 
-app.MapPost("/sync-postman", async (PostmanSyncRequest request, IServiceProvider services) =>
-{
-    try
-    {
-        await services.SyncSwaggerToPostmanAsync(request.ApiKey);
-        return Results.Ok(new { message = "Successfully synced to Postman!" });
-    }
-    catch (Exception ex)
-    {
-        return Results.Problem(
-            detail: ex.Message,
-            statusCode: 500,
-            title: "Sync Failed"
-        );
-    }
-})
-.WithName("SyncToPostman")
-.WithTags("Admin")
-.WithOpenApi(operation =>
-{
-    operation.Summary = "Manually trigger Postman sync";
-    operation.Description = "Synchronizes the current API specification to a Postman collection";
-    return operation;
-});
+//app.MapPost("/sync-postman", async (PostmanSyncRequest request, IServiceProvider services) =>
+//{
+//    try
+//    {
+//        await services.SyncSwaggerToPostmanAsync(request.ApiKey);
+//        return Results.Ok(new { message = "Successfully synced to Postman!" });
+//    }
+//    catch (Exception ex)
+//    {
+//        return Results.Problem(
+//            detail: ex.Message,
+//            statusCode: 500,
+//            title: "Sync Failed"
+//        );
+//    }
+//})
+//.WithName("SyncToPostman")
+//.WithTags("Admin")
+//.WithOpenApi(operation =>
+//{
+//    operation.Summary = "Manually trigger Postman sync";
+//    operation.Description = "Synchronizes the current API specification to a Postman collection";
+//    return operation;
+//});
 
 // PUT Endpoint
 app.MapPut("/products/{id:int}", (int id, Product updatedProduct) =>

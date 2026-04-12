@@ -1,39 +1,44 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.OpenApi;
 using OpenAPI2Postman.Postman;
 using Swashbuckle.AspNetCore.Swagger;
 
 namespace OpenAPI2Postman;
 
+/// <summary>
+/// Provides extension methods for synchronizing OpenAPI/Swagger documentation to Postman collections
+/// </summary>
 public static class PostmanSyncService
 {
     /// <summary>
     /// Synchronizes Swagger/OpenAPI documentation to Postman collection in the default workspace
     /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
     /// </summary>
-    /// <param name="services">Service provider</param>
+    /// <param name="app">Web application</param>
     /// <param name="postmanApiKey">Postman API key</param>
     /// <param name="version">Swagger version (default: "v1")</param>
     public static async Task SyncSwaggerToPostmanAsync(
-        this IServiceProvider services,
+        this WebApplication app,
         string postmanApiKey,
         string version = "v1")
     {
         // Use default workspace (null = user's default workspace)
-        await SyncSwaggerToPostmanCoreAsync(services, workspaceId: null, postmanApiKey, version);
+        await Register(app, workspaceId: null, postmanApiKey, version);
     }
 
     /// <summary>
     /// Synchronizes Swagger/OpenAPI documentation to Postman collection by workspace name
     /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
     /// </summary>
-    /// <param name="services">Service provider</param>
+    /// <param name="app">Web application</param>
     /// <param name="workspaceName">Workspace name (must be unique)</param>
     /// <param name="postmanApiKey">Postman API key</param>
     /// <param name="version">Swagger version (default: "v1")</param>
     /// <exception cref="InvalidOperationException">Thrown when multiple workspaces with the same name exist</exception>
     public static async Task SyncSwaggerToPostmanByWorkspaceNameAsync(
-        this IServiceProvider services,
+        this WebApplication app,
         string workspaceName,
         string postmanApiKey,
         string version = "v1")
@@ -44,20 +49,20 @@ public static class PostmanSyncService
 
         Console.WriteLine($"Found unique workspace: '{workspace.Name}' (ID: {workspace.Id})");
 
-        await SyncSwaggerToPostmanCoreAsync(services, workspace.Id, postmanApiKey, version);
+        await Register(app, workspace.Id, postmanApiKey, version);
     }
 
     /// <summary>
     /// Synchronizes Swagger/OpenAPI documentation to Postman collection by workspace ID
     /// Collection name is taken from OpenAPI spec on first run, then persisted in cache
     /// </summary>
-    /// <param name="services">Service provider</param>
+    /// <param name="app">Web application</param>
     /// <param name="workspaceId">Workspace ID</param>
     /// <param name="postmanApiKey">Postman API key</param>
     /// <param name="version">Swagger version (default: "v1")</param>
     /// <exception cref="InvalidOperationException">Thrown when the workspace ID is not valid</exception>
     public static async Task SyncSwaggerToPostmanByWorkspaceIdAsync(
-        this IServiceProvider services,
+        this WebApplication app,
         string workspaceId,
         string postmanApiKey,
         string version = "v1")
@@ -68,7 +73,7 @@ public static class PostmanSyncService
 
         Console.WriteLine("Workspace ID validated successfully");
 
-        await SyncSwaggerToPostmanCoreAsync(services, workspaceId, postmanApiKey, version);
+        await Register(app, workspaceId, postmanApiKey, version);
     }
 
     /// <summary>
@@ -82,8 +87,7 @@ public static class PostmanSyncService
     {
         if (string.IsNullOrWhiteSpace(postmanApiKey))
             throw new ArgumentException("Postman API key cannot be null or empty", nameof(postmanApiKey));
-        if (services == null)
-            throw new ArgumentNullException(nameof(services));
+        ArgumentNullException.ThrowIfNull(services);
 
         try
         {
@@ -99,16 +103,24 @@ public static class PostmanSyncService
 
             // Step 2: Load cached swagger
             Console.WriteLine("Checking local cache...");
-            var cache = SwaggerCache.Load(PostmanConstants.CacheFileName);
+            var cache = SwaggerCache.Load(PostmanConstants.CacheFileNameById(workspaceId));
 
-            // Step 3: Compare hash
-            if (cache != null && cache.SwaggerHash == currentHash)
+            // Step 3: Compare hash and workspace
+            // Skip sync only if both hash AND workspace are unchanged
+            if (cache != null && cache.SwaggerHash == currentHash && cache.WorkspaceId == workspaceId)
             {
-                Console.WriteLine("Swagger specification unchanged. Skipping Postman sync.");
+                Console.WriteLine("Swagger specification and workspace unchanged. Skipping Postman sync.");
                 return;
             }
 
-            Console.WriteLine("Swagger specification has changed or no cache found. Proceeding with sync...");
+           if (cache != null && cache.SwaggerHash != currentHash)
+            {
+                Console.WriteLine("Swagger specification has changed. Proceeding with sync...");
+            }
+            else
+            {
+                Console.WriteLine("No cache found. Proceeding with sync...");
+            }
 
             // Step 4: Import new collection using Import API
             // On first run, collection name comes from OpenAPI spec's info.title
@@ -120,12 +132,7 @@ public static class PostmanSyncService
                 workspaceId: workspaceId
             );
 
-            var newCollection = importResult.Collections?.FirstOrDefault();
-            if (newCollection == null)
-            {
-                throw new InvalidOperationException("Import succeeded but no collection was returned");
-            }
-
+            var newCollection = importResult.Collections?.FirstOrDefault() ?? throw new InvalidOperationException("Import succeeded but no collection was returned");
             Console.WriteLine($"Collection imported successfully: '{newCollection.Name}' (ID: {newCollection.Id})");
 
             // Step 5: Rename collection to cached name if cache exists
@@ -176,7 +183,7 @@ public static class PostmanSyncService
                 CollectionName = collectionName
             };
 
-            newCache.Save(PostmanConstants.CacheFileName);
+            newCache.Save(PostmanConstants.CacheFileNameById(workspaceId));
             Console.WriteLine($"Cache updated successfully - Collection: '{collectionName}'");
 
             Console.WriteLine("Synchronization completed successfully!");
@@ -188,6 +195,28 @@ public static class PostmanSyncService
         }
     }
 
+    private static Task Register(WebApplication app, string? workspaceId, string postmanApiKey, string version)
+    {
+        app.Lifetime.ApplicationStarted.Register(() =>
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // Small delay to ensure Swagger has fully initialized
+                    await Task.Delay(1000);
+                    await SyncSwaggerToPostmanCoreAsync(app.Services, workspaceId, postmanApiKey, version);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Auto-sync to Postman failed: {ex.Message}");
+                }
+            });
+        });
+
+        return Task.CompletedTask;
+    }
+
     private static async Task<string> RetrieveSwaggerJsonAsync(IServiceProvider services, string version = "v1")
     {
         try
@@ -195,13 +224,13 @@ public static class PostmanSyncService
             var swaggerProvider = services.GetRequiredService<ISwaggerProvider>();
             var swaggerDoc = swaggerProvider.GetSwagger(version);
 
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = false,
-                DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-            };
+            using var stream = new MemoryStream();
+            var writer = new OpenApiJsonWriter(new StreamWriter(stream));
 
-            var swaggerJson = JsonSerializer.Serialize(swaggerDoc, options);
+            swaggerDoc.SerializeAsV3(writer);
+            await writer.FlushAsync();
+
+            var swaggerJson = System.Text.Encoding.UTF8.GetString(stream.ToArray());
             return swaggerJson;
         }
         catch (Exception ex)

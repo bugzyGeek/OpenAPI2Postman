@@ -22,29 +22,47 @@ internal static class CollectionService
 
         var httpClient = PostmanHttpClientFactory.GetPostmanApiClient(apiKey);
 
-        var request = new RenameCollectionRequest
+        // Step 1: Get the current collection
+        var getResponse = await httpClient.GetAsync($"/collections/{collectionId}");
+
+        if (!getResponse.IsSuccessStatusCode)
         {
-            Collection = new CollectionInfo
-            {
-                Name = newName
-            }
+            var errorContent = await getResponse.Content.ReadAsStringAsync();
+            throw new HttpRequestException($"Failed to get collection: {getResponse.StatusCode} - {errorContent}");
+        }
+
+        var getResponseContent = await getResponse.Content.ReadAsStringAsync();
+        var collectionData = JsonSerializer.Deserialize<GetCollectionResponse>(getResponseContent);
+
+        if (collectionData?.Collection == null)
+        {
+            throw new InvalidOperationException("Failed to retrieve collection data");
+        }
+
+        // Step 2: Update the name
+        collectionData.Collection.Info?.Name = newName;
+
+        // Step 3: Send the updated collection back
+        var updateRequest = new UpdateCollectionRequest
+        {
+            Collection = collectionData.Collection
         };
 
         var content = new StringContent(
-            JsonSerializer.Serialize(request),
+            JsonSerializer.Serialize(updateRequest),
             Encoding.UTF8,
             "application/json"
         );
 
-        var response = await httpClient.PutAsync($"/collections/{collectionId}", content);
+        var putResponse = await httpClient.PutAsync($"/collections/{collectionId}", content);
 
-        if (!response.IsSuccessStatusCode)
+        if (!putResponse.IsSuccessStatusCode)
         {
-            var errorContent = await response.Content.ReadAsStringAsync();
-            throw new HttpRequestException($"Failed to rename collection: {response.StatusCode} - {errorContent}");
+            var errorContent = await putResponse.Content.ReadAsStringAsync();
+            throw new HttpRequestException($"Failed to rename collection: {putResponse.StatusCode} - {errorContent}");
         }
 
-        var responseContent = await response.Content.ReadAsStringAsync();
+        var responseContent = await putResponse.Content.ReadAsStringAsync();
         var renameResponse = JsonSerializer.Deserialize<RenameCollectionResponse>(responseContent);
 
         if (renameResponse?.Collection == null)

@@ -7,6 +7,8 @@ namespace OpenAPI2Postman;
 
 internal class SwaggerCache
 {
+    private static readonly JsonSerializerOptions s_jsonOptions = new() { WriteIndented = true };
+
     [JsonPropertyName("swaggerJson")]
     public string SwaggerJson { get; set; } = string.Empty;
 
@@ -46,7 +48,7 @@ internal class SwaggerCache
 
     public void Save(string filePath)
     {
-        var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(this, s_jsonOptions);
         File.WriteAllText(filePath, json);
     }
 }
