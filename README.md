@@ -13,7 +13,7 @@ app.UseSwaggerUI();
 
 // Sync your API to Postman with one line!
 // Collection name is automatically taken from your OpenAPI spec's info.title
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: "PMAK-your-api-key"
     // version: "v1" (optional, defaults to "v1")
 );
@@ -59,7 +59,7 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // Sync to Postman - collection name comes from OpenAPI spec's info.title
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: "PMAK-your-postman-api-key"
     // version: "v1" (optional, defaults to "v1")
 );
@@ -70,7 +70,7 @@ app.Run();
 ### Sync to Specific Workspace by Name
 
 ```csharp
-await app.Services.SyncSwaggerToPostmanByWorkspaceNameAsync(
+await app.SyncSwaggerToPostmanByWorkspaceNameAsync(
     workspaceName: "My Team Workspace",
     postmanApiKey: "PMAK-your-postman-api-key"
     // version: "v1" (optional, defaults to "v1")
@@ -80,7 +80,7 @@ await app.Services.SyncSwaggerToPostmanByWorkspaceNameAsync(
 ### Sync to Specific Workspace by ID
 
 ```csharp
-await app.Services.SyncSwaggerToPostmanByWorkspaceIdAsync(
+await app.SyncSwaggerToPostmanByWorkspaceIdAsync(
     workspaceId: "12345678-1234-1234-1234-123456789abc",
     postmanApiKey: "PMAK-your-postman-api-key"
     // version: "v1" (optional, defaults to "v1")
@@ -103,7 +103,7 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // Sync using environment variable or configuration
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: Environment.GetEnvironmentVariable("POSTMAN_API_KEY") 
         ?? builder.Configuration["Postman:ApiKey"]!
 );
@@ -124,7 +124,7 @@ app.UseSwaggerUI();
 // Only sync in production environment
 if (app.Environment.IsProduction())
 {
-    await app.Services.SyncSwaggerToPostmanAsync(
+    await app.SyncSwaggerToPostmanAsync(
         postmanApiKey: builder.Configuration["Postman:ApiKey"]!
     );
 }
@@ -143,11 +143,11 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 // Endpoint to manually trigger sync
-app.MapPost("/admin/sync-postman", async (IServiceProvider services, IConfiguration config) =>
+app.MapPost("/admin/sync-postman", async (IConfiguration config) =>
 {
     try
     {
-        await services.SyncSwaggerToPostmanAsync(
+        await app.SyncSwaggerToPostmanAsync(
             postmanApiKey: config["Postman:ApiKey"]!
         );
         return Results.Ok(new { message = "Sync completed successfully" });
@@ -223,7 +223,7 @@ export POSTMAN_API_KEY=PMAK-your-api-key-here
 
 Then in your code:
 ```csharp
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: Environment.GetEnvironmentVariable("POSTMAN_API_KEY")!
 );
 ```
@@ -242,12 +242,12 @@ await app.Services.SyncSwaggerToPostmanAsync(
 Then in your code:
 ```csharp
 // Option A: Default workspace
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: builder.Configuration["Postman:ApiKey"]!
 );
 
 // Option B: Specific workspace
-await app.Services.SyncSwaggerToPostmanByWorkspaceNameAsync(
+await app.SyncSwaggerToPostmanByWorkspaceNameAsync(
     workspaceName: builder.Configuration["Postman:WorkspaceName"]!,
     postmanApiKey: builder.Configuration["Postman:ApiKey"]!
 );
@@ -265,7 +265,7 @@ dotnet user-secrets set "Postman:ApiKey" "PMAK-your-api-key-here"
 By default, the library retrieves the "v1" Swagger document. You can specify a different version:
 
 ```csharp
-await app.Services.SyncSwaggerToPostmanAsync(
+await app.SyncSwaggerToPostmanAsync(
     postmanApiKey: "PMAK-your-api-key",
     version: "v2"  // or "v3", etc.
 );
@@ -302,4 +302,4 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## Support
 
-For issues and feature requests, please use the [GitHub issue tracker](https://github.com/bugzyGeek/OpenAPI2Postman/issues).
+For issues and feature requests, please use the [GitHub issue tracker](https://github.com/bugzyGeek/OpenAPI2Postman/issues)

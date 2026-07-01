@@ -1,13 +1,8 @@
-using System.Net.Http.Headers;
-
 namespace OpenAPI2Postman;
 
 internal static class PostmanHttpClientFactory
 {
-    private static readonly HttpClient PostmanApiClient = new()
-    {
-        BaseAddress = new Uri(PostmanConstants.PostmanApiBaseUrl)
-    };
+    private static readonly SocketsHttpHandler PostmanApiHandler = new();
 
     private static readonly HttpClient TransformerApiClient = new()
     {
@@ -16,9 +11,16 @@ internal static class PostmanHttpClientFactory
 
     internal static HttpClient GetPostmanApiClient(string apiKey)
     {
-        PostmanApiClient.DefaultRequestHeaders.Clear();
-        PostmanApiClient.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
-        return PostmanApiClient;
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new ArgumentException("Postman API key cannot be null or empty", nameof(apiKey));
+
+        var client = new HttpClient(PostmanApiHandler, disposeHandler: false)
+        {
+            BaseAddress = new Uri(PostmanConstants.PostmanApiBaseUrl)
+        };
+
+        client.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
+        return client;
     }
 
     internal static HttpClient GetTransformerApiClient()

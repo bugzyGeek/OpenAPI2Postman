@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.OpenApi;
@@ -19,13 +18,12 @@ public static class PostmanSyncService
     /// <param name="app">Web application</param>
     /// <param name="postmanApiKey">Postman API key</param>
     /// <param name="version">Swagger version (default: "v1")</param>
-    public static async Task SyncSwaggerToPostmanAsync(
+    public static Task SyncSwaggerToPostmanAsync(
         this WebApplication app,
         string postmanApiKey,
         string version = "v1")
     {
-        // Use default workspace (null = user's default workspace)
-        await Register(app, workspaceId: null, postmanApiKey, version);
+        return Register(app, workspaceId: null, postmanApiKey, version);
     }
 
     /// <summary>
@@ -195,28 +193,6 @@ public static class PostmanSyncService
         }
     }
 
-    private static Task Register(WebApplication app, string? workspaceId, string postmanApiKey, string version)
-    {
-        app.Lifetime.ApplicationStarted.Register(() =>
-        {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    // Small delay to ensure Swagger has fully initialized
-                    await Task.Delay(1000);
-                    await SyncSwaggerToPostmanCoreAsync(app.Services, workspaceId, postmanApiKey, version);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"Auto-sync to Postman failed: {ex.Message}");
-                }
-            });
-        });
-
-        return Task.CompletedTask;
-    }
-
     private static async Task<string> RetrieveSwaggerJsonAsync(IServiceProvider services, string version = "v1")
     {
         try
@@ -238,5 +214,23 @@ public static class PostmanSyncService
             Console.WriteLine($"Failed to retrieve Swagger specification: {ex.Message}");
             throw new InvalidOperationException("Unable to retrieve Swagger/OpenAPI specification. Ensure ISwaggerProvider is registered in services.", ex);
         }
+    }
+
+    private static Task Register(WebApplication app, string? workspaceId, string postmanApiKey, string version)
+    {
+        app.Lifetime.ApplicationStarted.Register(() =>
+        {
+            try
+            {
+                Task.Delay(1000).GetAwaiter().GetResult();
+                SyncSwaggerToPostmanCoreAsync(app.Services, workspaceId, postmanApiKey, version).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Auto-sync to Postman failed: {ex.Message}");
+            }
+        });
+
+        return Task.CompletedTask;
     }
 }
